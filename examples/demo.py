@@ -91,6 +91,22 @@ def main() -> None:
                         },
                         step=step,
                     )
+                    win = (1 - loss / 3) * 0.8
+                    draw = 0.3 * math.exp(-step / args.steps * 3)
+                    run.log(
+                        {
+                            "eval/outcome": piste.Stacked(
+                                {"win": win, "draw": draw, "loss": 1 - win - draw},
+                                colors={
+                                    "win": "good",
+                                    "draw": "neutral",
+                                    "loss": "critical",
+                                },
+                                domain=(0.0, 1.0),
+                            )
+                        },
+                        step=step,
+                    )
                 if step % max(1, args.steps // 4) == 0:
                     path = os.path.join(tmp, "sample.mp4")
                     if make_video(path, step + i):

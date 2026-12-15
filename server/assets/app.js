@@ -372,8 +372,8 @@
     return out;
   }
 
-  /** A keyed metric of one run: steps across, keys up, colour for the value. */
-  class Heat {
+  /** A keyed metric, which shows one run at a time. */
+  class KeyedPanel {
     constructor(el) {
       this.el = el;
       this.metric = el.dataset.metric;
@@ -386,22 +386,6 @@
       this.visible = false;
       this.stale = true;
       this.dead = false;
-      this.canvas = document.createElement('canvas');
-      this.cursor = document.createElement('div');
-      this.cursor.className = 'heat-cursor';
-      this.cursor.hidden = true;
-      this.select = document.createElement('div');
-      this.select.className = 'u-select heat-select';
-      this.select.hidden = true;
-      this.plotEl.append(this.canvas, this.cursor, this.select);
-      this.canvas.addEventListener('mousemove', (e) => this.onMove(e));
-      this.canvas.addEventListener('mouseleave', () => this.hideTip());
-      this.canvas.addEventListener('mousedown', (e) => this.onDown(e));
-      this.canvas.addEventListener('dblclick', () => {
-        if (!this.range) return;
-        this.range = null;
-        this.load(true);
-      });
     }
 
     /** The run shown: the user's pick, else the newest selected run that logged the metric. */
@@ -466,6 +450,36 @@
       Chart.prototype.note.call(this, text);
     }
 
+    /** False, with a note in the plot, when there is nothing to draw. */
+    has(res) {
+      const any = !!res && res.steps.length > 0 && res.keys.length > 0;
+      this.note(any ? null : this.range ? 'No data in this range. Double-click to reset.' : 'No data');
+      return any;
+    }
+  }
+
+  /** Steps across, keys up, colour for the value. */
+  class Heat extends KeyedPanel {
+    constructor(el) {
+      super(el);
+      this.canvas = document.createElement('canvas');
+      this.cursor = document.createElement('div');
+      this.cursor.className = 'heat-cursor';
+      this.cursor.hidden = true;
+      this.select = document.createElement('div');
+      this.select.className = 'u-select heat-select';
+      this.select.hidden = true;
+      this.plotEl.append(this.canvas, this.cursor, this.select);
+      this.canvas.addEventListener('mousemove', (e) => this.onMove(e));
+      this.canvas.addEventListener('mouseleave', () => this.hideTip());
+      this.canvas.addEventListener('mousedown', (e) => this.onDown(e));
+      this.canvas.addEventListener('dblclick', () => {
+        if (!this.range) return;
+        this.range = null;
+        this.load(true);
+      });
+    }
+
     hideTip() {
       this.cursor.hidden = true;
       if (tipOwner === this) tip.hidden = true;
@@ -489,12 +503,10 @@
       const g = this.canvas.getContext('2d');
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.clearRect(0, 0, W, H);
-      if (!res || !res.steps.length || !res.keys.length) {
+      if (!this.has(res)) {
         this.geo = null;
-        this.note(this.range ? 'No data in this range. Double-click to reset.' : 'No data');
         return;
       }
-      this.note(null);
 
       const cols = res.steps.length, rows = res.keys.length;
       // A column lasts until the next one; the last is as wide as the one before it.
@@ -642,6 +654,147 @@
     }
   }
 
+  const STACK_NAMED = { good: '--good', warning: '--warning', critical: '--critical', neutral: '--neutral' };
+
+  /** Keys as areas stacked over the steps, the first key at the bottom. */
+  class Stack extends KeyedPanel {
+    constructor(el) {
+      super(el);
+      this.u = null;
+      this.legend = document.createElement('div');
+      this.legend.className = 'stack-legend';
+      this.plotEl.before(this.legend);
+    }
+
+    destroy() {
+      if (this.u) this.u.destroy();
+      this.u = null;
+      if (tipOwner === this) tip.hidden = true;
+    }
+
+    resize(box) {
+      if (this.u) this.u.setSize({ width: box.width, height: box.height });
+    }
+
+    swatch(k) {
+      const sw = document.createElement('span');
+      sw.className = 'sq';
+      sw.style.background = this.colors[k];
+      return sw;
+    }
+
+    draw(res) {
+      this.res = res;
+      this.destroy();
+      this.legend.replaceChildren();
+      if (!this.has(res)) return;
+      const cols = res.steps.length, rows = res.keys.length;
+      // Keys without a colour of their own take the palette in order, and grey once it runs out.
+      let slot = 0;
+      this.colors = res.keys.map((_, k) => {
+        const c = res.colors[k];
+        if (c && c.startsWith('#')) return c;
+        if (c && STACK_NAMED[c]) return css(STACK_NAMED[c]);
+        return css(slot < 8 ? '--s' + slot++ : '--neutral');
+      });
+      this.own = res.keys.map(() => new Array(cols).fill(0));
+      for (let i = 0; i < res.v.length; i++) this.own[res.k[i]][res.c[i]] = res.v[i];
+      const tops = [];
+      let acc = new Array(cols).fill(0);
+      for (let k = 0; k < rows; k++) {
+        acc = acc.map((v, c) => v + this.own[k][c]);
+        tops.push(acc);
+      }
+      for (let k = 0; k < rows; k++) {
+        const item = document.createElement('span');
+        item.append(this.swatch(k), res.keys[k]);
+        this.legend.append(item);
+      }
+
+      const ink2 = css('--ink-2'), grid = css('--grid'), axis = css('--axis'), surface = css('--surface');
+      const font = '11px system-ui, -apple-system, "Segoe UI", sans-serif';
+      // Drawn from the tallest total down, so each area covers the part of the one before it.
+      const order = [...res.keys.keys()].reverse();
+      const hi = res.domain ? res.domain[1] : null;
+      this.u = new uPlot(
+        {
+          width: this.plotEl.clientWidth || 600,
+          height: this.plotEl.clientHeight || 230,
+          legend: { show: false },
+          cursor: {
+            drag: { x: true, y: false, setScale: false },
+            sync: { key: 'piste-step', filters: { pub: (type) => type === 'mousemove' || type === 'mouseleave' } },
+            points: { show: false },
+          },
+          scales: { x: { time: false }, y: { range: (u, min, max) => [res.domain ? res.domain[0] : 0, hi ?? (max > 0 ? max * 1.05 : 1)] } },
+          series: [
+            {},
+            ...order.map((k) => ({
+              label: res.keys[k],
+              fill: this.colors[k],
+              stroke: surface,
+              width: 2,
+              points: { show: cols <= 60, size: 5, stroke: surface, fill: this.colors[k] },
+            })),
+          ],
+          axes: [
+            {
+              stroke: ink2,
+              font,
+              size: 30,
+              grid: { show: false },
+              ticks: { stroke: axis, width: 1, size: 4 },
+              values: (u, vals) => vals.map((v) => fmtNum(v)),
+            },
+            { stroke: ink2, font, size: 56, grid: { stroke: grid, width: 1 }, ticks: { show: false }, values: (u, vals) => vals.map((v) => fmtNum(v)) },
+          ],
+          hooks: { setSelect: [(u) => Chart.prototype.onSelect.call(this, u)], setCursor: [(u) => this.onCursor(u)] },
+        },
+        [res.steps, ...order.map((k) => tops[k])],
+        this.plotEl,
+      );
+      this.u.over.addEventListener('dblclick', () => {
+        if (!this.range) return;
+        this.range = null;
+        this.load(true);
+      });
+    }
+
+    onCursor(u) {
+      const { left, top, idx } = u.cursor;
+      if (idx == null || left < 0 || !u.over.matches(':hover')) {
+        if (tipOwner === this) tip.hidden = true;
+        return;
+      }
+      const head = document.createElement('div');
+      head.className = 'tip-x';
+      head.textContent = 'step ' + this.res.steps[idx].toLocaleString();
+      const rows = [head];
+      // listed as stacked: the top area first
+      for (let k = this.res.keys.length - 1; k >= 0; k--) {
+        const row = document.createElement('div');
+        row.className = 'tip-row';
+        const val = document.createElement('span');
+        val.className = 'tip-val';
+        val.textContent = fmtNum(this.own[k][idx], 5);
+        const name = document.createElement('span');
+        name.className = 'tip-name';
+        name.textContent = this.res.keys[k];
+        row.append(this.swatch(k), val, name);
+        rows.push(row);
+      }
+      tip.replaceChildren(...rows);
+      tip.hidden = false;
+      tipOwner = this;
+      const box = u.over.getBoundingClientRect();
+      let px = box.left + left + 16, py = box.top + top + 16;
+      if (px + tip.offsetWidth > innerWidth - 8) px = box.left + left - tip.offsetWidth - 16;
+      if (py + tip.offsetHeight > innerHeight - 8) py = innerHeight - tip.offsetHeight - 8;
+      tip.style.left = Math.max(4, px) + 'px';
+      tip.style.top = Math.max(4, py) + 'px';
+    }
+  }
+
   // Charts only fetch once scrolled near the viewport.
   const io = new IntersectionObserver(
     (entries) => {
@@ -673,7 +826,7 @@
 
   function buildCharts() {
     for (const el of $$('.chart', panel)) {
-      const c = el.classList.contains('keyed') ? new Heat(el) : new Chart(el);
+      const c = !el.classList.contains('keyed') ? new Chart(el) : el.dataset.kind === 'stack' ? new Stack(el) : new Heat(el);
       charts.set(el, c);
       io.observe(el);
       ro.observe(c.plotEl);

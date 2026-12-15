@@ -163,9 +163,7 @@ class Run:
                         continue
                     values[str(k)] = v
                 if values:
-                    keyed[key] = {"v": values}
-                    if value.domain:
-                        keyed[key]["d"] = list(value.domain)
+                    keyed[key] = {"v": values, **value._options()}
                 continue
             if isinstance(value, Media):
                 item = (

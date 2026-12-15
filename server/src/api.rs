@@ -154,7 +154,7 @@ pub struct KeyedQ {
     hi: Option<f64>,
 }
 
-/// One keyed metric of one run as sparse heatmap cells: cell `i` is the value
+/// One keyed metric of one run as sparse cells: cell `i` is the value
 /// `v[i]` of key `keys[k[i]]` in column `c[i]`, whose step is `steps[c[i]]`.
 /// With more steps than `w`, steps share a column and the latest value wins.
 pub async fn keyed(State(st): State<St>, Query(q): Query<KeyedQ>) -> Result<Json<Value>, AppError> {
@@ -164,7 +164,7 @@ pub async fn keyed(State(st): State<St>, Query(q): Query<KeyedQ>) -> Result<Json
                 return Err(db::not_found(format!("keyed metric {:?} of run {}", q.metric, q.run)));
             };
             let points = db::keyed_points(c, k.id, q.lo.map(|v| v.ceil() as i64), q.hi.map(|v| v.floor() as i64))?;
-            Ok(query::heatmap(&points, q.w.unwrap_or(600).clamp(1, 4000), k.domain))
+            Ok(query::heatmap(&points, q.w.unwrap_or(600).clamp(1, 4000), &k))
         })
     })
     .await?;

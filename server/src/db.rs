@@ -64,6 +64,9 @@ CREATE TABLE IF NOT EXISTS keyed(
   run_id INTEGER NOT NULL,
   name TEXT NOT NULL,
   lo REAL, hi REAL,
+  kind TEXT NOT NULL DEFAULT 'heat',
+  key_order TEXT,
+  colors TEXT,
   UNIQUE(run_id, name)
 );
 CREATE TABLE IF NOT EXISTS keyed_points(
@@ -212,19 +215,37 @@ fn media_row(r: &rusqlite::Row) -> rusqlite::Result<Media> {
     })
 }
 
-/// A metric with one value per key at each step, drawn as a heatmap.
+/// A metric with one value per key at each step, drawn as a heatmap or as
+/// stacked areas.
 #[derive(Clone, Debug)]
 pub struct Keyed {
     pub id: i64,
     pub run_id: i64,
     pub name: String,
-    /// Fixed colour range, if the client asked for one.
+    /// Fixed value range, if the client asked for one.
     pub domain: Option<(f64, f64)>,
+    /// "heat" or "stack".
+    pub kind: String,
+    /// Keys in the order to draw them; keys not listed follow, sorted.
+    pub order: Vec<String>,
+    /// A colour per entry of `order`, if the client chose them.
+    pub colors: Vec<String>,
 }
-const KEYED_COLS: &str = "id, run_id, name, lo, hi";
+const KEYED_COLS: &str = "id, run_id, name, lo, hi, kind, key_order, colors";
 fn keyed_row(r: &rusqlite::Row) -> rusqlite::Result<Keyed> {
     let lo: Option<f64> = r.get(3)?;
-    Ok(Keyed { id: r.get(0)?, run_id: r.get(1)?, name: r.get(2)?, domain: lo.zip(r.get::<_, Option<f64>>(4)?) })
+    let list = |i: usize| -> rusqlite::Result<Vec<String>> {
+        Ok(r.get::<_, Option<String>>(i)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
+    };
+    Ok(Keyed {
+        id: r.get(0)?,
+        run_id: r.get(1)?,
+        name: r.get(2)?,
+        domain: lo.zip(r.get::<_, Option<f64>>(4)?),
+        kind: r.get(5)?,
+        order: list(6)?,
+        colors: list(7)?,
+    })
 }
 
 pub struct ProjectInfo {
@@ -251,8 +272,14 @@ pub struct LogRow {
 pub struct KeyedValues {
     /// key -> value
     pub v: HashMap<String, Option<f64>>,
-    /// Fixed colour range [lo, hi].
+    /// Fixed value range [lo, hi].
     pub d: Option<(f64, f64)>,
+    /// How to draw it: "heat" (the default) or "stack".
+    pub s: Option<String>,
+    /// Keys in drawing order.
+    pub o: Option<Vec<String>>,
+    /// A colour per key of `o`: a status or palette name, or #rrggbb.
+    pub c: Option<Vec<String>>,
 }
 
 fn in_list(ids: &[i64]) -> String {
@@ -518,6 +545,8 @@ impl Writer {
             let mut create = tx.prepare_cached("INSERT OR IGNORE INTO keyed(run_id, name) VALUES(?1, ?2)")?;
             let mut find = tx.prepare_cached("SELECT id FROM keyed WHERE run_id=?1 AND name=?2")?;
             let mut domain = tx.prepare_cached("UPDATE keyed SET lo=?2, hi=?3 WHERE id=?1")?;
+            let mut shape = tx.prepare_cached("UPDATE keyed SET kind=?2, key_order=?3 WHERE id=?1")?;
+            let mut paint = tx.prepare_cached("UPDATE keyed SET colors=?2 WHERE id=?1")?;
             // A step logged again replaces what it held, so a retried batch is harmless.
             let mut put = tx.prepare_cached("INSERT OR REPLACE INTO keyed_points(keyed_id, step, key, t, v) VALUES(?1, ?2, ?3, ?4, ?5)")?;
             for row in rows {
@@ -527,6 +556,12 @@ impl Writer {
                     let id: i64 = find.query_row(params![run_id, name], |r| r.get(0))?;
                     if let Some((lo, hi)) = values.d.filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo < hi) {
                         domain.execute(params![id, lo, hi])?;
+                    }
+                    if let Some(kind) = values.s.as_deref().filter(|k| matches!(*k, "heat" | "stack")) {
+                        shape.execute(params![id, kind, values.o.as_ref().map(|o| serde_json::json!(o).to_string())])?;
+                    }
+                    if let Some(colors) = values.c.as_ref().filter(|c| c.iter().all(|c| is_color(c))) {
+                        paint.execute(params![id, serde_json::json!(colors).to_string()])?;
                     }
                     for (key, v) in &values.v {
                         put.execute(params![id, row.step, key, t, v.filter(|v| v.is_finite())])?;
@@ -562,6 +597,10 @@ impl Writer {
         tx.commit()?;
         Ok((accepted, dropped))
     }
+}
+
+fn is_color(c: &str) -> bool {
+    c.len() <= 16 && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '#')
 }
 
 fn load_or_create(tx: &Transaction, run_id: i64, name: &str) -> Result<SeriesState> {
@@ -660,6 +699,13 @@ impl Db {
     pub fn open(path: &Path) -> Result<Db> {
         let conn = open_conn(path)?;
         conn.execute_batch(SCHEMA)?;
+        // Columns added since the table first shipped; CREATE IF NOT EXISTS leaves an old table as it was.
+        for (column, decl) in [("kind", "TEXT NOT NULL DEFAULT 'heat'"), ("key_order", "TEXT"), ("colors", "TEXT")] {
+            let has: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('keyed') WHERE name=?1", [column], |r| r.get(0))?;
+            if !has {
+                conn.execute_batch(&format!("ALTER TABLE keyed ADD COLUMN {column} {decl}"))?;
+            }
+        }
         Ok(Db { path: path.to_path_buf(), writer: Mutex::new(Writer { conn, cache: HashMap::new() }), readers: Mutex::new(Vec::new()) })
     }
 
