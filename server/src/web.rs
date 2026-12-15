@@ -269,12 +269,14 @@ pub struct IdsQ {
 
 pub async fn frag_charts(State(st): State<St>, Query(q): Query<IdsQ>) -> Result<Response, AppError> {
     let ids = parse_ids(&q.runs);
-    let series = blocking(&st, move |app| app.db.read(|c| db::series_of_runs(c, &ids))).await?;
+    let (series, keyed) = blocking(&st, move |app| app.db.read(|c| Ok((db::series_of_runs(c, &ids)?, db::keyed_of_runs(c, &ids)?)))).await?;
     // Group by the part of the name before the first slash; system stats go last.
-    let mut groups: BTreeMap<(bool, String), BTreeSet<String>> = BTreeMap::new();
-    for s in series {
-        let group = s.name.split_once('/').map(|(g, _)| g.to_string()).unwrap_or_else(|| "metrics".into());
-        groups.entry((group == "system", group)).or_default().insert(s.name);
+    // A keyed metric carries the runs that logged it, since its heatmap shows one run.
+    let mut groups: BTreeMap<(bool, String), BTreeMap<(String, bool), Vec<i64>>> = BTreeMap::new();
+    let named = series.into_iter().map(|s| (s.name, None)).chain(keyed.into_iter().map(|k| (k.name, Some(k.run_id))));
+    for (name, keyed_run) in named {
+        let group = name.split_once('/').map(|(g, _)| g.to_string()).unwrap_or_else(|| "metrics".into());
+        groups.entry((group == "system", group)).or_default().entry((name, keyed_run.is_some())).or_default().extend(keyed_run);
     }
     Ok(page(html! {
         @if groups.is_empty() {
@@ -284,10 +286,17 @@ pub async fn frag_charts(State(st): State<St>, Query(q): Query<IdsQ>) -> Result<
             details.group open {
                 summary { (group) " " span.count { (names.len()) } }
                 div.grid {
-                    @for name in names {
-                        div.chart data-metric=(name) {
-                            div.chart-title title=(name) { (name) }
-                            div.plot {}
+                    @for ((name, keyed), runs) in names {
+                        @if *keyed {
+                            div.chart.keyed data-metric=(name) data-runs=(runs.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(",")) {
+                                div.chart-title title=(name) { span.chart-name { (name) } span.chart-run {} }
+                                div.plot {}
+                            }
+                        } @else {
+                            div.chart data-metric=(name) {
+                                div.chart-title title=(name) { (name) }
+                                div.plot {}
+                            }
                         }
                     }
                 }

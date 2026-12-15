@@ -17,10 +17,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .keyed import Keyed
 from .media import Image, Video
 from .run import Run
 
-__all__ = ["Image", "Run", "Video", "finish", "init", "log", "run"]
+__all__ = ["Image", "Keyed", "Run", "Video", "finish", "init", "log", "run"]
 __version__ = "0.1.0"
 
 #: The run started by the most recent :func:`init`, if it is still open.

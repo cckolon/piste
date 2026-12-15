@@ -111,6 +111,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/static/{name}", get(web::asset))
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/series", get(api::series))
+        .route("/api/keyed", get(api::keyed))
         .route("/api/runs", post(api::create_run))
         .route("/api/runs/{id}", delete(api::delete_run))
         .route("/api/runs/{id}/finish", post(api::finish))

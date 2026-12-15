@@ -46,7 +46,7 @@ pub async fn create_run(State(st): State<St>, Json(req): Json<CreateRun>) -> Res
             let metrics = db::series_of_runs(c, &[run.id])?;
             let media = db::media_of_runs(c, &[run.id])?;
             let steps = metrics.iter().filter(|s| !s.name.starts_with("system/")).filter_map(|s| s.last_step);
-            Ok(steps.chain(media.iter().map(|m| m.step)).max())
+            Ok(steps.chain(media.iter().map(|m| m.step)).chain(db::keyed_last_step(c, run.id)?).max())
         })?;
         Ok(json!({
             "id": run.id, "name": run.name, "project": run.project,
@@ -139,6 +139,32 @@ pub async fn series(State(st): State<St>, Query(q): Query<SeriesQ>) -> Result<Js
                 runs.push(json!({ "id": run.id, "x": xs, "y": ys, "points": s.count }));
             }
             Ok(json!({ "metric": q.metric, "runs": runs }))
+        })
+    })
+    .await?;
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct KeyedQ {
+    run: i64,
+    metric: String,
+    w: Option<usize>,
+    lo: Option<f64>,
+    hi: Option<f64>,
+}
+
+/// One keyed metric of one run as sparse heatmap cells: cell `i` is the value
+/// `v[i]` of key `keys[k[i]]` in column `c[i]`, whose step is `steps[c[i]]`.
+/// With more steps than `w`, steps share a column and the latest value wins.
+pub async fn keyed(State(st): State<St>, Query(q): Query<KeyedQ>) -> Result<Json<Value>, AppError> {
+    let out = blocking(&st, move |app| {
+        app.db.read(|c| {
+            let Some(k) = db::keyed_named(c, q.run, &q.metric)? else {
+                return Err(db::not_found(format!("keyed metric {:?} of run {}", q.metric, q.run)));
+            };
+            let points = db::keyed_points(c, k.id, q.lo.map(|v| v.ceil() as i64), q.hi.map(|v| v.floor() as i64))?;
+            Ok(query::heatmap(&points, q.w.unwrap_or(600).clamp(1, 4000), k.domain))
         })
     })
     .await?;

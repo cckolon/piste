@@ -244,3 +244,47 @@ pub fn means(buckets: &[Agg], r: &Range) -> (Vec<f64>, Vec<f64>) {
     }
     (xs, ys)
 }
+
+/// Lay keyed points (in step order) out as at most `w` heatmap columns.
+pub fn heatmap(points: &[(i64, String, Option<f64>)], w: usize, domain: Option<(f64, f64)>) -> serde_json::Value {
+    use std::collections::{BTreeMap, BTreeSet};
+    let distinct: BTreeSet<i64> = points.iter().map(|p| p.0).collect();
+    let (first, last) = (distinct.first().copied().unwrap_or(0), distinct.last().copied().unwrap_or(0));
+    let span = (last - first + 1) as f64;
+    let bucket = |step: i64| if distinct.len() <= w { step } else { ((step - first) as f64 / span * w as f64) as i64 };
+
+    let mut names: Vec<&str> = points.iter().map(|p| p.1.as_str()).collect::<BTreeSet<_>>().into_iter().collect();
+    let numbers: Option<Vec<f64>> = names.iter().map(|n| n.parse::<f64>().ok().filter(|v| v.is_finite())).collect();
+    if let Some(numbers) = &numbers {
+        let mut order: Vec<usize> = (0..names.len()).collect();
+        order.sort_by(|&a, &b| numbers[a].total_cmp(&numbers[b]));
+        names = order.into_iter().map(|i| names[i]).collect();
+    }
+    let index: std::collections::HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+
+    // bucket -> (its last step, key -> latest value)
+    let mut columns: BTreeMap<i64, (i64, BTreeMap<usize, Option<f64>>)> = BTreeMap::new();
+    for (step, key, v) in points {
+        let column = columns.entry(bucket(*step)).or_default();
+        column.0 = *step;
+        column.1.insert(index[key.as_str()], *v);
+    }
+    let (mut steps, mut c, mut k, mut v) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (i, (step, cells)) in columns.values().enumerate() {
+        steps.push(*step);
+        for (key, value) in cells {
+            let Some(value) = value else { continue };
+            c.push(i);
+            k.push(*key);
+            v.push(*value);
+            min = min.min(*value);
+            max = max.max(*value);
+        }
+    }
+    serde_json::json!({
+        "keys": names, "numeric": numbers.is_some(), "steps": steps, "c": c, "k": k, "v": v,
+        "min": min.is_finite().then_some(min), "max": max.is_finite().then_some(max),
+        "domain": domain.map(|(lo, hi)| [lo, hi]),
+    })
+}
