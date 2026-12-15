@@ -5,7 +5,7 @@ services:
     ports:
       # Reachable from other machines by default, and piste has no auth.
       # Set PISTE_BIND=127.0.0.1 to keep it to this host.
-      - "${PISTE_BIND:-0.0.0.0}:${PISTE_PORT:-7878}:7878"
+      - "${PISTE_BIND:-0.0.0.0}:${PISTE_PORT:-7879}:7879"
     volumes:
       - piste-data:/data
 

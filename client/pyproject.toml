@@ -5,13 +5,13 @@ description = "Python client for the piste experiment tracking server"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.9"
-dependencies = []
-
-[project.optional-dependencies]
-# CPU and memory stats (GPU stats need no extra packages).
-system = ["psutil"]
-# Logging PIL images and numpy arrays with piste.Image.
-images = ["pillow", "numpy"]
+dependencies = [
+    # CPU and memory stats (GPU stats come from nvidia-smi / ioreg).
+    "psutil",
+    # Logging PIL images and arrays with piste.Image.
+    "pillow",
+    "numpy",
+]
 
 [build-system]
 requires = ["hatchling"]

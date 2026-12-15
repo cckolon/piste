@@ -45,7 +45,7 @@ class Video(Media):
 class Image(Media):
     """An image: a file path, a PIL image, or an HxW / HxWx3 / HxWx4 numpy array.
 
-    Float arrays are taken to be in [0, 1]. PIL images and arrays need pillow.
+    Float arrays are taken to be in [0, 1].
     """
 
     exts = IMAGE_EXTS
@@ -67,12 +67,9 @@ class Image(Media):
 
 
 def _save_png(obj: Any) -> str:
-    try:
-        from PIL import Image as PILImage
-    except ImportError as e:
-        raise ImportError(
-            "logging an image that is not a file path needs pillow: pip install pillow"
-        ) from e
+    # Imported here so that runs which log no images do not pay for it.
+    from PIL import Image as PILImage
+
     if not isinstance(obj, PILImage.Image):
         import numpy as np
 

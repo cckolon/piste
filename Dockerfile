@@ -15,6 +15,6 @@ COPY --from=build /piste /usr/local/bin/piste
 USER piste
 # piste.db and uploaded media live here; mount a volume to keep them.
 VOLUME /data
-EXPOSE 7878
+EXPOSE 7879
 ENTRYPOINT ["piste"]
-CMD ["--host", "0.0.0.0", "--port", "7878", "--data", "/data"]
+CMD ["--host", "0.0.0.0", "--port", "7879", "--data", "/data"]

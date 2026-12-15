@@ -23,7 +23,7 @@ struct Args {
     /// Address to listen on. Use 0.0.0.0 to accept connections from other machines.
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
-    #[arg(long, default_value_t = 7878)]
+    #[arg(long, default_value_t = 7879)]
     port: u16,
     /// Directory holding piste.db and uploaded media.
     #[arg(long, default_value = "piste-data")]

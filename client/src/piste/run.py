@@ -23,7 +23,7 @@ from typing import Any
 from .media import Media
 from .sysstats import SystemMonitor
 
-DEFAULT_URL = "http://localhost:7878"
+DEFAULT_URL = "http://localhost:7879"
 FLUSH_INTERVAL = 1.0  # seconds between batches
 MAX_BATCH = 5000  # rows per request
 HEARTBEAT = 30.0  # seconds of silence before an empty keep-alive batch

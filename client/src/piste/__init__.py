@@ -9,7 +9,7 @@
     run.finish()
 
 The server address comes from ``url=`` or the ``PISTE_URL`` environment
-variable (default ``http://localhost:7878``).
+variable (default ``http://localhost:7879``).
 """
 
 from __future__ import annotations

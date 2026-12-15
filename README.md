@@ -1,7 +1,7 @@
 # piste
 
 Self-hosted experiment tracking: a Rust server that stores everything in one
-SQLite file, and a dependency-free Python client.
+SQLite file, and a small Python client.
 
 - Metrics over time, one chart per metric, runs overlaid or viewed one at a time
 - GPU stats logged automatically (NVIDIA via `nvidia-smi`, Apple silicon via `ioreg`)
@@ -20,7 +20,7 @@ examples/  demo.py: simulated training runs
 ```sh
 cd server
 cargo build --release
-./target/release/piste --host 0.0.0.0 --port 7878 --data ./piste-data
+./target/release/piste --host 0.0.0.0 --port 7879 --data ./piste-data
 ```
 
 `--data` holds `piste.db` and a `media/` folder of uploaded files. The default
@@ -34,7 +34,7 @@ machines. There is no authentication, so only expose it on a network you trust
 docker compose up -d
 ```
 
-This builds the image and serves on port 7878, with data in the `piste-data`
+This builds the image and serves on port 7879, with data in the `piste-data`
 volume. The port is published on all interfaces so training machines can reach
 it; set `PISTE_BIND=127.0.0.1` to keep it local, or `PISTE_PORT` to change the
 host port.
@@ -42,8 +42,8 @@ host port.
 ## Client
 
 ```sh
-pip install ./client            # add "[system]" for CPU and memory stats
-export PISTE_URL=http://tracking-host:7878
+pip install ./client
+export PISTE_URL=http://tracking-host:7879
 ```
 
 ```python
@@ -62,8 +62,7 @@ run.finish()
 
 - The part of a metric name before the first `/` groups charts in the UI.
 - Values can be Python numbers or numpy / torch scalars. `piste.Image` takes a
-  file path, a PIL image or an array (pillow needed for the last two);
-  `piste.Video` takes a file path.
+  file path, a PIL image or an array; `piste.Video` takes a file path.
 - Logging never blocks training. Points are batched and sent from a background
   thread; if the server is unreachable they are kept in memory and retried.
   `init` does raise if the server cannot be reached at all.
@@ -94,7 +93,7 @@ Open the server's address in a browser.
 The server speaks MCP over streamable HTTP at `/mcp`:
 
 ```sh
-claude mcp add --transport http piste http://tracking-host:7878/mcp
+claude mcp add --transport http piste http://tracking-host:7879/mcp
 ```
 
 Tools: `list_projects`, `list_runs`, `get_run`, `get_metric`, `compare_runs`,

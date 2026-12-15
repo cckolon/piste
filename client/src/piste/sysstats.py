@@ -1,20 +1,20 @@
 """Background sampling of GPU, CPU and memory, logged as ``system/...`` metrics.
 
 NVIDIA GPUs are read with ``nvidia-smi`` and Apple-silicon GPUs with ``ioreg``;
-both ship with the driver / OS, so GPU stats need no extra Python packages.
-CPU and memory use psutil when it is installed.
+both ship with the driver / OS. CPU and memory come from psutil.
 """
 
 from __future__ import annotations
 
 import contextlib
-import os
 import platform
 import re
 import shutil
 import subprocess
 import sys
 import threading
+
+import psutil
 
 GIB = 1024.0**3
 
@@ -81,14 +81,8 @@ class SystemMonitor:
         self._last_step = -1
         self._nvidia = shutil.which("nvidia-smi")
         self._apple = platform.system() == "Darwin" and shutil.which("ioreg")
-        try:
-            import psutil
-
-            self._psutil = psutil
-            self._proc = psutil.Process()
-            psutil.cpu_percent(None)  # first call only sets the baseline
-        except ImportError:
-            self._psutil = None
+        self._proc = psutil.Process()
+        psutil.cpu_percent(None)  # first call only sets the baseline
         self._thread = threading.Thread(
             target=self._loop, name="piste-system", daemon=True
         )
@@ -138,14 +132,7 @@ class SystemMonitor:
                     stats["system/gpu.process_mem_gb"] = (
                         torch.mps.driver_allocated_memory() / GIB
                     )
-        if self._psutil:
-            vm = self._psutil.virtual_memory()
-            stats["system/cpu.util_pct"] = self._psutil.cpu_percent(None)
-            stats["system/memory.used_pct"] = vm.percent
-            stats["system/memory.process_gb"] = self._proc.memory_info().rss / GIB
-        else:
-            try:
-                stats["system/cpu.load_1m"] = os.getloadavg()[0]
-            except OSError:
-                pass
+        stats["system/cpu.util_pct"] = psutil.cpu_percent(None)
+        stats["system/memory.used_pct"] = psutil.virtual_memory().percent
+        stats["system/memory.process_gb"] = self._proc.memory_info().rss / GIB
         return stats
