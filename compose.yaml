@@ -1,7 +1,6 @@
 services:
   piste:
     build: .
-    image: piste
     restart: unless-stopped
     ports:
       # Reachable from other machines by default, and piste has no auth.
