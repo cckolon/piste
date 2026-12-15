@@ -272,11 +272,12 @@ pub async fn frag_charts(State(st): State<St>, Query(q): Query<IdsQ>) -> Result<
     let (series, keyed) = blocking(&st, move |app| app.db.read(|c| Ok((db::series_of_runs(c, &ids)?, db::keyed_of_runs(c, &ids)?)))).await?;
     // Group by the part of the name before the first slash; system stats go last.
     // A keyed metric carries the runs that logged it, since its heatmap shows one run.
-    let mut groups: BTreeMap<(bool, String), BTreeMap<(String, bool), Vec<i64>>> = BTreeMap::new();
-    let named = series.into_iter().map(|s| (s.name, None)).chain(keyed.into_iter().map(|k| (k.name, Some(k.run_id))));
-    for (name, keyed_run) in named {
+    // The string beside a name is its keyed kind, empty for a plain series.
+    let mut groups: BTreeMap<(bool, String), BTreeMap<(String, String), Vec<i64>>> = BTreeMap::new();
+    let named = series.into_iter().map(|s| (s.name, String::new(), None)).chain(keyed.into_iter().map(|k| (k.name, k.kind, Some(k.run_id))));
+    for (name, kind, keyed_run) in named {
         let group = name.split_once('/').map(|(g, _)| g.to_string()).unwrap_or_else(|| "metrics".into());
-        groups.entry((group == "system", group)).or_default().entry((name, keyed_run.is_some())).or_default().extend(keyed_run);
+        groups.entry((group == "system", group)).or_default().entry((name, kind)).or_default().extend(keyed_run);
     }
     Ok(page(html! {
         @if groups.is_empty() {
@@ -286,9 +287,9 @@ pub async fn frag_charts(State(st): State<St>, Query(q): Query<IdsQ>) -> Result<
             details.group open {
                 summary { (group) " " span.count { (names.len()) } }
                 div.grid {
-                    @for ((name, keyed), runs) in names {
-                        @if *keyed {
-                            div.chart.keyed data-metric=(name) data-runs=(runs.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(",")) {
+                    @for ((name, kind), runs) in names {
+                        @if !kind.is_empty() {
+                            div.chart.keyed data-kind=(kind) data-metric=(name) data-runs=(runs.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(",")) {
                                 div.chart-title title=(name) { span.chart-name { (name) } span.chart-run {} }
                                 div.plot {}
                             }

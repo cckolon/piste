@@ -12,6 +12,7 @@
   --s4: #ee7fac; --s5: #008a17; --s6: #6a4ce2; --s7: #ec4647;
   --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
   --heat-0: #e6f0fc; --heat-1: #257de0; --heat-2: #0a2a5c;
+  --neutral: #b4b4b4;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -26,6 +27,7 @@
     --s0: #338ced; --s1: #e76624; --s2: #00a888; --s3: #d28e05;
     --s4: #e24d8b; --s5: #0aac23; --s6: #9887ef; --s7: #eb6263;
     --heat-0: #10233a; --heat-1: #338ced; --heat-2: #dcebff;
+    --neutral: #6b6b6b;
   }
 }
 
@@ -187,6 +189,9 @@ h1 .sw, td .sw { margin-right: 8px; }
 .chart.keyed canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
 .heat-cursor { position: absolute; pointer-events: none; box-shadow: 0 0 0 1px var(--surface), 0 0 0 2px var(--ink); }
 .heat-select { position: absolute; pointer-events: none; }
+.sq { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.stack-legend { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 0 4px 6px; font-size: 12px; color: var(--ink-2); }
+.stack-legend span { display: inline-flex; align-items: center; gap: 6px; }
 
 #tip {
   position: fixed;

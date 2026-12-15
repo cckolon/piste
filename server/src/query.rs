@@ -246,7 +246,7 @@ pub fn means(buckets: &[Agg], r: &Range) -> (Vec<f64>, Vec<f64>) {
 }
 
 /// Lay keyed points (in step order) out as at most `w` heatmap columns.
-pub fn heatmap(points: &[(i64, String, Option<f64>)], w: usize, domain: Option<(f64, f64)>) -> serde_json::Value {
+pub fn heatmap(points: &[(i64, String, Option<f64>)], w: usize, keyed: &crate::db::Keyed) -> serde_json::Value {
     use std::collections::{BTreeMap, BTreeSet};
     let distinct: BTreeSet<i64> = points.iter().map(|p| p.0).collect();
     let (first, last) = (distinct.first().copied().unwrap_or(0), distinct.last().copied().unwrap_or(0));
@@ -260,6 +260,12 @@ pub fn heatmap(points: &[(i64, String, Option<f64>)], w: usize, domain: Option<(
         order.sort_by(|&a, &b| numbers[a].total_cmp(&numbers[b]));
         names = order.into_iter().map(|i| names[i]).collect();
     }
+    // Keys the client put in order come first, in that order.
+    let listed: Vec<&str> = keyed.order.iter().map(String::as_str).filter(|k| names.contains(k)).collect();
+    names.retain(|n| !listed.contains(n));
+    names = listed.into_iter().chain(names).collect();
+    let colors: Vec<Option<&String>> =
+        names.iter().map(|n| keyed.order.iter().position(|k| k == n).and_then(|i| keyed.colors.get(i))).collect();
     let index: std::collections::HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
 
     // bucket -> (its last step, key -> latest value)
@@ -285,6 +291,6 @@ pub fn heatmap(points: &[(i64, String, Option<f64>)], w: usize, domain: Option<(
     serde_json::json!({
         "keys": names, "numeric": numbers.is_some(), "steps": steps, "c": c, "k": k, "v": v,
         "min": min.is_finite().then_some(min), "max": max.is_finite().then_some(max),
-        "domain": domain.map(|(lo, hi)| [lo, hi]),
+        "domain": keyed.domain.map(|(lo, hi)| [lo, hi]), "kind": keyed.kind, "colors": colors,
     })
 }
