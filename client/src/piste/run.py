@@ -20,6 +20,7 @@ import urllib.request
 from collections.abc import Mapping
 from typing import Any
 
+from .keyed import Keyed
 from .media import Media
 from .sysstats import SystemMonitor
 
@@ -137,7 +138,7 @@ class Run:
         return time.time() + self._clock_offset
 
     def log(self, data: Mapping[str, Any], step: int | None = None) -> None:
-        """Log numbers and media for one step.
+        """Log numbers, keyed values and media for one step.
 
         Without ``step``, each call advances the step by one. Nested dicts are
         flattened to ``a/b`` names; the part before the first slash groups
@@ -149,7 +150,23 @@ class Run:
         step = self._step if step is None else int(step)
         self._step = step + 1
         metrics = {}
+        keyed = {}
         for key, value in _flatten(data):
+            if isinstance(value, Keyed):
+                values = {}
+                for k, v in value.values.items():
+                    v = _scalar(v)
+                    if v is _SKIP:
+                        self._warn_once(
+                            key, f"skipping non-numeric values of keyed {key!r}"
+                        )
+                        continue
+                    values[str(k)] = v
+                if values:
+                    keyed[key] = {"v": values}
+                    if value.domain:
+                        keyed[key]["d"] = list(value.domain)
+                continue
             if isinstance(value, Media):
                 item = (
                     key,
@@ -165,12 +182,12 @@ class Run:
             if v is _SKIP:
                 self._warn_once(
                     key,
-                    f"skipping {key!r}: {type(value).__name__} is not a number or piste media",
+                    f"skipping {key!r}: {type(value).__name__} is not a number, piste.Keyed or piste media",
                 )
                 continue
             metrics[key] = v
-        if metrics:
-            self._enqueue(step, metrics)
+        if metrics or keyed:
+            self._enqueue(step, metrics, keyed)
 
     def update_config(self, config: Any) -> None:
         """Merge more keys into the run's config."""
@@ -213,9 +230,12 @@ class Run:
 
     # ------------------------------------------------------------ internals
 
-    def _enqueue(self, step: int, metrics: dict) -> None:
+    def _enqueue(self, step: int, metrics: dict, keyed: dict | None = None) -> None:
+        row = {"step": step, "t": self.now(), "m": metrics}
+        if keyed:
+            row["k"] = keyed
         with self._cv:
-            self._rows.append({"step": step, "t": self.now(), "m": metrics})
+            self._rows.append(row)
             if len(self._rows) >= MAX_BATCH:
                 self._cv.notify_all()
 

@@ -59,6 +59,17 @@ CREATE TABLE IF NOT EXISTS media(
   caption TEXT
 );
 CREATE INDEX IF NOT EXISTS media_run ON media(run_id, key, step);
+CREATE TABLE IF NOT EXISTS keyed(
+  id INTEGER PRIMARY KEY,
+  run_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  lo REAL, hi REAL,
+  UNIQUE(run_id, name)
+);
+CREATE TABLE IF NOT EXISTS keyed_points(
+  keyed_id INTEGER NOT NULL, step INTEGER NOT NULL, key TEXT NOT NULL, t REAL NOT NULL, v REAL,
+  PRIMARY KEY(keyed_id, step, key)
+) WITHOUT ROWID;
 ";
 
 /// A run that is nominally running but has not been heard from for this long
@@ -201,6 +212,21 @@ fn media_row(r: &rusqlite::Row) -> rusqlite::Result<Media> {
     })
 }
 
+/// A metric with one value per key at each step, drawn as a heatmap.
+#[derive(Clone, Debug)]
+pub struct Keyed {
+    pub id: i64,
+    pub run_id: i64,
+    pub name: String,
+    /// Fixed colour range, if the client asked for one.
+    pub domain: Option<(f64, f64)>,
+}
+const KEYED_COLS: &str = "id, run_id, name, lo, hi";
+fn keyed_row(r: &rusqlite::Row) -> rusqlite::Result<Keyed> {
+    let lo: Option<f64> = r.get(3)?;
+    Ok(Keyed { id: r.get(0)?, run_id: r.get(1)?, name: r.get(2)?, domain: lo.zip(r.get::<_, Option<f64>>(4)?) })
+}
+
 pub struct ProjectInfo {
     pub name: String,
     pub runs: i64,
@@ -214,7 +240,19 @@ pub struct ProjectInfo {
 pub struct LogRow {
     pub step: i64,
     pub t: Option<f64>,
+    #[serde(default)]
     pub m: HashMap<String, Option<f64>>,
+    /// Keyed metrics: name -> its values at this step.
+    #[serde(default)]
+    pub k: HashMap<String, KeyedValues>,
+}
+
+#[derive(Deserialize)]
+pub struct KeyedValues {
+    /// key -> value
+    pub v: HashMap<String, Option<f64>>,
+    /// Fixed colour range [lo, hi].
+    pub d: Option<(f64, f64)>,
 }
 
 fn in_list(ids: &[i64]) -> String {
@@ -273,6 +311,34 @@ pub fn media_of_runs(c: &Connection, ids: &[i64]) -> Result<Vec<Media>> {
     let sql = format!("SELECT {MEDIA_COLS} FROM media WHERE run_id IN ({}) ORDER BY key, step, run_id, id", in_list(ids));
     let mut s = c.prepare(&sql)?;
     let rows = s.query_map([], media_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn keyed_of_runs(c: &Connection, ids: &[i64]) -> Result<Vec<Keyed>> {
+    let sql = format!("SELECT {KEYED_COLS} FROM keyed WHERE run_id IN ({}) ORDER BY name, run_id", in_list(ids));
+    let mut s = c.prepare(&sql)?;
+    let rows = s.query_map([], keyed_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn keyed_named(c: &Connection, run_id: i64, name: &str) -> Result<Option<Keyed>> {
+    Ok(c.prepare_cached(&format!("SELECT {KEYED_COLS} FROM keyed WHERE run_id=?1 AND name=?2"))?
+        .query_row(params![run_id, name], keyed_row)
+        .optional()?)
+}
+
+pub fn keyed_last_step(c: &Connection, run_id: i64) -> Result<Option<i64>> {
+    Ok(c.prepare_cached("SELECT MAX(step) FROM keyed_points WHERE keyed_id IN (SELECT id FROM keyed WHERE run_id=?1)")?
+        .query_row([run_id], |r| r.get(0))?)
+}
+
+/// (step, key, value) of a keyed metric in step order; a null value is a NaN.
+pub fn keyed_points(c: &Connection, keyed_id: i64, lo: Option<i64>, hi: Option<i64>) -> Result<Vec<(i64, String, Option<f64>)>> {
+    let mut s = c.prepare_cached(
+        "SELECT step, key, v FROM keyed_points
+         WHERE keyed_id=?1 AND (?2 IS NULL OR step>=?2) AND (?3 IS NULL OR step<=?3) ORDER BY step",
+    )?;
+    let rows = s.query_map(params![keyed_id, lo, hi], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -373,6 +439,8 @@ impl Writer {
             tx.execute(&format!("DELETE FROM {table} WHERE series_id IN (SELECT id FROM series WHERE run_id=?1)"), [id])?;
         }
         tx.execute("DELETE FROM series WHERE run_id=?1", [id])?;
+        tx.execute("DELETE FROM keyed_points WHERE keyed_id IN (SELECT id FROM keyed WHERE run_id=?1)", [id])?;
+        tx.execute("DELETE FROM keyed WHERE run_id=?1", [id])?;
         tx.execute("DELETE FROM media WHERE run_id=?1", [id])?;
         tx.execute("DELETE FROM runs WHERE id=?1", [id])?;
         tx.commit()?;
@@ -443,6 +511,27 @@ impl Writer {
                     }
                     st.dirty = true;
                     accepted += 1;
+                }
+            }
+        }
+        {
+            let mut create = tx.prepare_cached("INSERT OR IGNORE INTO keyed(run_id, name) VALUES(?1, ?2)")?;
+            let mut find = tx.prepare_cached("SELECT id FROM keyed WHERE run_id=?1 AND name=?2")?;
+            let mut domain = tx.prepare_cached("UPDATE keyed SET lo=?2, hi=?3 WHERE id=?1")?;
+            // A step logged again replaces what it held, so a retried batch is harmless.
+            let mut put = tx.prepare_cached("INSERT OR REPLACE INTO keyed_points(keyed_id, step, key, t, v) VALUES(?1, ?2, ?3, ?4, ?5)")?;
+            for row in rows {
+                let t = row.t.unwrap_or(t_now);
+                for (name, values) in &row.k {
+                    create.execute(params![run_id, name])?;
+                    let id: i64 = find.query_row(params![run_id, name], |r| r.get(0))?;
+                    if let Some((lo, hi)) = values.d.filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo < hi) {
+                        domain.execute(params![id, lo, hi])?;
+                    }
+                    for (key, v) in &values.v {
+                        put.execute(params![id, row.step, key, t, v.filter(|v| v.is_finite())])?;
+                        accepted += 1;
+                    }
                 }
             }
         }

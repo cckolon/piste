@@ -4,6 +4,7 @@ Self-hosted experiment tracking: a Rust server that stores everything in one
 SQLite file, and a small Python client.
 
 - Metrics over time, one chart per metric, runs overlaid or viewed one at a time
+- Keyed metrics (one value per key at each step) drawn as a heatmap
 - GPU stats logged automatically (NVIDIA via `nvidia-smi`, Apple silicon via `ioreg`)
 - Video and image uploads with a gallery and a step slider
 - An MCP endpoint so an assistant can look up runs and curves
@@ -63,6 +64,10 @@ run.finish()
 - The part of a metric name before the first `/` groups charts in the UI.
 - Values can be Python numbers or numpy / torch scalars. `piste.Image` takes a
   file path, a PIL image or an array; `piste.Video` takes a file path.
+- `piste.Keyed({key: value, ...})` logs one number per key under a single
+  metric name, drawn as one heatmap (steps across, keys up) rather than a chart
+  per key. Keys are strings or numbers and may come and go between steps;
+  `domain=(lo, hi)` fixes the colour range. A heatmap shows one run at a time.
 - Logging never blocks training. Points are batched and sent from a background
   thread; if the server is unreachable they are kept in memory and retried.
   `init` does raise if the server cannot be reached at all.
@@ -116,12 +121,13 @@ The client uses these; they are plain JSON and easy to call from anything else.
 | | |
 |---|---|
 | `POST /api/runs` | `{project, name?, config?, resume?}` → `{id, name, ...}` |
-| `POST /api/runs/{id}/log` | `{rows: [{step, t?, m: {name: value}}]}` (gzip accepted) |
+| `POST /api/runs/{id}/log` | `{rows: [{step, t?, m: {name: value}, k?: {name: {v: {key: value}, d?: [lo, hi]}}}]}` (gzip accepted) |
 | `PUT /api/runs/{id}/media?key=&step=&filename=&caption=` | body is the file |
 | `POST /api/runs/{id}/config` | `{config}` merged into the run's config |
 | `POST /api/runs/{id}/finish` | `{state: "finished" \| "failed"}` |
 | `DELETE /api/runs/{id}` | removes the run, its points and its media |
 | `GET /api/series?runs=1,2&metric=&x=step\|time&w=&lo=&hi=&mean=` | downsampled points |
+| `GET /api/keyed?run=&metric=&w=&lo=&hi=` | heatmap cells of a keyed metric |
 
 ## License
 

@@ -205,6 +205,10 @@
       n.textContent = text;
     }
 
+    resize(box) {
+      if (this.u) this.u.setSize({ width: box.width, height: box.height });
+    }
+
     destroy() {
       if (this.u) this.u.destroy();
       this.u = null;
@@ -349,6 +353,295 @@
     }
   }
 
+  // ---------------------------------------------------------------- heatmaps
+
+  const heatRun = {}; // metric -> run id picked by the user
+  const HEAT_PAD = { left: 58, right: 52, top: 6, bottom: 24 };
+
+  function hexRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return [n >> 16, (n >> 8) & 255, n & 255];
+  }
+
+  function niceTicks(lo, hi, count) {
+    const raw = (hi - lo) / count;
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = Math.max(1, [1, 2, 5, 10].find((m) => m * mag >= raw) * mag);
+    const out = [];
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) out.push(v);
+    return out;
+  }
+
+  /** A keyed metric of one run: steps across, keys up, colour for the value. */
+  class Heat {
+    constructor(el) {
+      this.el = el;
+      this.metric = el.dataset.metric;
+      this.candidates = el.dataset.runs.split(',').map(Number);
+      this.plotEl = $('.plot', el);
+      this.runEl = $('.chart-run', el);
+      this.range = null;
+      this.res = null;
+      this.seq = 0;
+      this.visible = false;
+      this.stale = true;
+      this.dead = false;
+      this.canvas = document.createElement('canvas');
+      this.cursor = document.createElement('div');
+      this.cursor.className = 'heat-cursor';
+      this.cursor.hidden = true;
+      this.select = document.createElement('div');
+      this.select.className = 'u-select heat-select';
+      this.select.hidden = true;
+      this.plotEl.append(this.canvas, this.cursor, this.select);
+      this.canvas.addEventListener('mousemove', (e) => this.onMove(e));
+      this.canvas.addEventListener('mouseleave', () => this.hideTip());
+      this.canvas.addEventListener('mousedown', (e) => this.onDown(e));
+      this.canvas.addEventListener('dblclick', () => {
+        if (!this.range) return;
+        this.range = null;
+        this.load(true);
+      });
+    }
+
+    /** The run shown: the user's pick, else the newest selected run that logged the metric. */
+    run() {
+      const shown = this.candidates.filter((id) => sel && sel.has(id) && runs.has(id));
+      const picked = heatRun[this.metric];
+      return { shown, id: shown.includes(picked) ? picked : shown[shown.length - 1] };
+    }
+
+    title(shown, id) {
+      this.runEl.replaceChildren();
+      if (fixed != null || id == null) return;
+      const r = runs.get(id);
+      const key = document.createElement('span');
+      key.className = `sw c${r.color % 8} d${Math.floor(r.color / 8) % 3}`;
+      this.runEl.append(key);
+      if (shown.length === 1) {
+        this.runEl.append(r.name);
+        return;
+      }
+      const pick = document.createElement('select');
+      pick.setAttribute('aria-label', 'Run shown');
+      for (const other of shown) pick.add(new Option(runs.get(other).name, other, false, other === id));
+      pick.addEventListener('change', () => {
+        heatRun[this.metric] = +pick.value;
+        this.range = null;
+        this.load(true);
+      });
+      this.runEl.append(pick);
+    }
+
+    async load(user) {
+      this.stale = false;
+      const { shown, id } = this.run();
+      this.title(shown, id);
+      if (id == null) return this.draw(null);
+      const p = new URLSearchParams({
+        run: id,
+        metric: this.metric,
+        w: String(Math.max(50, (this.plotEl.clientWidth || 600) - HEAT_PAD.left - HEAT_PAD.right)),
+      });
+      if (this.range) {
+        p.set('lo', this.range[0]);
+        p.set('hi', this.range[1]);
+      }
+      const seq = ++this.seq;
+      if (user) this.el.classList.add('loading');
+      let res;
+      try {
+        const r = await fetch('/api/keyed?' + p);
+        res = r.ok ? await r.json() : null;
+      } catch {
+        if (seq === this.seq) this.el.classList.remove('loading');
+        return;
+      }
+      if (seq !== this.seq || this.dead) return;
+      this.el.classList.remove('loading');
+      this.draw(res);
+    }
+
+    note(text) {
+      Chart.prototype.note.call(this, text);
+    }
+
+    hideTip() {
+      this.cursor.hidden = true;
+      if (tipOwner === this) tip.hidden = true;
+    }
+
+    destroy() {
+      this.hideTip();
+    }
+
+    resize() {
+      this.draw(this.res);
+    }
+
+    draw(res) {
+      this.res = res;
+      this.hideTip();
+      const W = this.plotEl.clientWidth || 600, H = this.plotEl.clientHeight || 230;
+      const dpr = devicePixelRatio || 1;
+      this.canvas.width = W * dpr;
+      this.canvas.height = H * dpr;
+      const g = this.canvas.getContext('2d');
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, W, H);
+      if (!res || !res.steps.length || !res.keys.length) {
+        this.geo = null;
+        this.note(this.range ? 'No data in this range. Double-click to reset.' : 'No data');
+        return;
+      }
+      this.note(null);
+
+      const cols = res.steps.length, rows = res.keys.length;
+      // A column lasts until the next one; the last is as wide as the one before it.
+      const lastWidth = cols > 1 ? res.steps[cols - 1] - res.steps[cols - 2] : 1;
+      const x0 = res.steps[0], x1 = res.steps[cols - 1] + lastWidth;
+      const left = HEAT_PAD.left, top = HEAT_PAD.top;
+      const pw = W - left - HEAT_PAD.right, ph = H - top - HEAT_PAD.bottom;
+      const xpos = (step) => left + ((step - x0) / (x1 - x0)) * pw;
+      const edges = [...res.steps.map(xpos), left + pw];
+      let [lo, hi] = res.domain || [res.min ?? 0, res.max ?? 1];
+      if (hi <= lo) [lo, hi] = [lo - 0.5, lo + 0.5];
+
+      const stops = ['--heat-0', '--heat-1', '--heat-2'].map((name) => hexRgb(css(name)));
+      const colour = (v) => {
+        const f = Math.min(1, Math.max(0, (v - lo) / (hi - lo))) * (stops.length - 1);
+        const i = Math.min(stops.length - 2, Math.floor(f));
+        return stops[i].map((ch, j) => Math.round(ch + (stops[i + 1][j] - ch) * (f - i)));
+      };
+
+      const cells = new Float64Array(cols * rows).fill(NaN);
+      const image = new ImageData(cols, rows);
+      for (let i = 0; i < res.v.length; i++) {
+        const c = res.c[i], k = res.k[i];
+        cells[c * rows + k] = res.v[i];
+        const [r, gr, b] = colour(res.v[i]);
+        // the first key is the bottom row
+        image.data.set([r, gr, b, 255], ((rows - 1 - k) * cols + c) * 4);
+      }
+      const off = document.createElement('canvas');
+      off.width = cols;
+      off.height = rows;
+      off.getContext('2d').putImageData(image, 0, 0);
+      g.imageSmoothingEnabled = false;
+      for (let c = 0; c < cols; c++) g.drawImage(off, c, 0, 1, rows, edges[c], top, edges[c + 1] - edges[c], ph);
+      this.geo = { cols, rows, edges, cells, left, top, pw, ph, x0, x1 };
+
+      const ink2 = css('--ink-2'), axis = css('--axis');
+      g.font = '11px system-ui, -apple-system, "Segoe UI", sans-serif';
+      g.fillStyle = ink2;
+      g.strokeStyle = axis;
+      g.lineWidth = 1;
+      g.textBaseline = 'top';
+      g.textAlign = 'center';
+      for (const t of niceTicks(x0, x1, Math.max(2, Math.floor(pw / 80)))) {
+        const x = Math.round(xpos(t)) + 0.5;
+        g.beginPath();
+        g.moveTo(x, top + ph);
+        g.lineTo(x, top + ph + 4);
+        g.stroke();
+        g.fillText(fmtNum(t), x, top + ph + 7);
+      }
+      g.textBaseline = 'middle';
+      g.textAlign = 'right';
+      const every = Math.ceil(rows / Math.max(1, Math.floor(ph / 18)));
+      for (let k = 0; k < rows; k += every) {
+        let label = res.numeric ? fmtNum(+res.keys[k]) : res.keys[k];
+        while (label.length > 1 && g.measureText(label).width > left - 8) label = label.slice(0, -2) + '…';
+        g.fillText(label, left - 6, top + ph - (k + 0.5) * (ph / rows));
+      }
+
+      const bar = g.createLinearGradient(0, top + ph, 0, top);
+      stops.forEach((s, i) => bar.addColorStop(i / (stops.length - 1), `rgb(${s})`));
+      g.fillStyle = bar;
+      g.fillRect(left + pw + 8, top, 8, ph);
+      g.fillStyle = ink2;
+      g.textAlign = 'left';
+      g.textBaseline = 'top';
+      g.fillText(fmtNum(hi, 3), left + pw + 20, top);
+      g.textBaseline = 'bottom';
+      g.fillText(fmtNum(lo, 3), left + pw + 20, top + ph);
+    }
+
+    /** Column and row under a mouse event, or null outside the plot. */
+    cell(e) {
+      const geo = this.geo;
+      if (!geo) return null;
+      const box = this.canvas.getBoundingClientRect();
+      const x = e.clientX - box.left, y = e.clientY - box.top;
+      if (x < geo.left || x >= geo.left + geo.pw || y < geo.top || y >= geo.top + geo.ph) return null;
+      let c = 0;
+      while (c + 1 < geo.cols && geo.edges[c + 1] <= x) c++;
+      const k = Math.min(geo.rows - 1, Math.floor(((geo.top + geo.ph - y) / geo.ph) * geo.rows));
+      return { c, k, x, y };
+    }
+
+    onMove(e) {
+      const at = this.cell(e), geo = this.geo;
+      const v = at ? geo.cells[at.c * geo.rows + at.k] : NaN;
+      if (!at || Number.isNaN(v)) return this.hideTip();
+      const rowH = geo.ph / geo.rows;
+      Object.assign(this.cursor.style, {
+        left: geo.edges[at.c] + 'px',
+        top: geo.top + geo.ph - (at.k + 1) * rowH + 'px',
+        width: geo.edges[at.c + 1] - geo.edges[at.c] + 'px',
+        height: rowH + 'px',
+      });
+      this.cursor.hidden = false;
+      const head = document.createElement('div');
+      head.className = 'tip-x';
+      head.textContent = 'step ' + this.res.steps[at.c].toLocaleString();
+      const row = document.createElement('div');
+      row.className = 'tip-row';
+      const val = document.createElement('span');
+      val.className = 'tip-val';
+      val.textContent = fmtNum(v, 5);
+      const name = document.createElement('span');
+      name.className = 'tip-name';
+      name.textContent = this.res.keys[at.k];
+      row.append(val, name);
+      tip.replaceChildren(head, row);
+      tip.hidden = false;
+      tipOwner = this;
+      let px = e.clientX + 16, py = e.clientY + 16;
+      if (px + tip.offsetWidth > innerWidth - 8) px = e.clientX - tip.offsetWidth - 16;
+      if (py + tip.offsetHeight > innerHeight - 8) py = innerHeight - tip.offsetHeight - 8;
+      tip.style.left = Math.max(4, px) + 'px';
+      tip.style.top = Math.max(4, py) + 'px';
+    }
+
+    /** Drag-zoom over steps, like the line charts. */
+    onDown(e) {
+      const geo = this.geo;
+      if (!geo || e.button !== 0) return;
+      const box = this.canvas.getBoundingClientRect();
+      const clamp = (clientX) => Math.min(geo.left + geo.pw, Math.max(geo.left, clientX - box.left));
+      const from = clamp(e.clientX);
+      const span = (ev) => [Math.min(from, clamp(ev.clientX)), Math.max(from, clamp(ev.clientX))];
+      const move = (ev) => {
+        const [a, b] = span(ev);
+        Object.assign(this.select.style, { left: a + 'px', top: geo.top + 'px', width: b - a + 'px', height: geo.ph + 'px' });
+        this.select.hidden = b - a < 4;
+      };
+      const up = (ev) => {
+        removeEventListener('mousemove', move);
+        removeEventListener('mouseup', up);
+        this.select.hidden = true;
+        const [a, b] = span(ev);
+        if (b - a < 4) return;
+        const step = (x) => geo.x0 + ((x - geo.left) / geo.pw) * (geo.x1 - geo.x0);
+        this.range = [step(a), step(b)];
+        this.load(true);
+      };
+      addEventListener('mousemove', move);
+      addEventListener('mouseup', up);
+    }
+  }
+
   // Charts only fetch once scrolled near the viewport.
   const io = new IntersectionObserver(
     (entries) => {
@@ -364,7 +657,7 @@
   const ro = new ResizeObserver((entries) => {
     for (const e of entries) {
       const c = charts.get(e.target.parentElement);
-      if (c && c.u && e.contentRect.width > 0) c.u.setSize({ width: e.contentRect.width, height: e.contentRect.height });
+      if (c && e.contentRect.width > 0) c.resize(e.contentRect);
     }
   });
 
@@ -380,7 +673,7 @@
 
   function buildCharts() {
     for (const el of $$('.chart', panel)) {
-      const c = new Chart(el);
+      const c = el.classList.contains('keyed') ? new Heat(el) : new Chart(el);
       charts.set(el, c);
       io.observe(el);
       ro.observe(c.plotEl);

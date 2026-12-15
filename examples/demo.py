@@ -78,6 +78,19 @@ def main() -> None:
                         {"eval/loss": loss + 0.1, "eval/accuracy": 1 - loss / 3},
                         step=step,
                     )
+                    played = range(0, step + 1, max(1, args.steps // 20))
+                    run.log(
+                        {
+                            "eval/win_rate_vs_checkpoint": piste.Keyed(
+                                {
+                                    then: 1 / (1 + math.exp((then - step) / args.steps * 6))
+                                    for then in played
+                                },
+                                domain=(0.0, 1.0),
+                            )
+                        },
+                        step=step,
+                    )
                 if step % max(1, args.steps // 4) == 0:
                     path = os.path.join(tmp, "sample.mp4")
                     if make_video(path, step + i):
