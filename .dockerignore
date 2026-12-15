@@ -1,0 +1,5 @@
+server/target/
+.git/
+.ruff_cache/
+**/__pycache__/
+piste-data/

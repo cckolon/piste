@@ -28,6 +28,17 @@ cargo build --release
 machines. There is no authentication, so only expose it on a network you trust
 (a tailnet, a VPN, or an SSH tunnel).
 
+### With Docker
+
+```sh
+docker compose up -d
+```
+
+This builds the image and serves on port 7878, with data in the `piste-data`
+volume. The port is published on all interfaces so training machines can reach
+it; set `PISTE_BIND=127.0.0.1` to keep it local, or `PISTE_PORT` to change the
+host port.
+
 ## Client
 
 ```sh
