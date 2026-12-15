@@ -112,3 +112,7 @@ The client uses these; they are plain JSON and easy to call from anything else.
 | `POST /api/runs/{id}/finish` | `{state: "finished" \| "failed"}` |
 | `DELETE /api/runs/{id}` | removes the run, its points and its media |
 | `GET /api/series?runs=1,2&metric=&x=step\|time&w=&lo=&hi=&mean=` | downsampled points |
+
+## License
+
+MIT, see [LICENSE](LICENSE). The server embeds [htmx](https://htmx.org) and [uPlot](https://github.com/leeoniya/uPlot); their licenses are in `server/assets/licenses/`.

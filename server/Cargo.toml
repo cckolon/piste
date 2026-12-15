@@ -3,6 +3,7 @@ name = "piste-server"
 version = "0.1.0"
 edition = "2024"
 description = "Single-file experiment tracking server: metrics, system stats, media, MCP"
+license = "MIT"
 
 [[bin]]
 name = "piste"

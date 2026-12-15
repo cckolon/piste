@@ -3,6 +3,7 @@ name = "piste"
 version = "0.1.0"
 description = "Python client for the piste experiment tracking server"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.9"
 dependencies = []
 
